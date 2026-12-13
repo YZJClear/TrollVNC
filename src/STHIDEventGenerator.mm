@@ -33,8 +33,7 @@ static const NSTimeInterval fingerLiftDelay = 0.05;
 static const NSTimeInterval multiTapInterval = 0.15;
 static const NSTimeInterval fingerMoveInterval = 0.016;
 static const NSTimeInterval longPressHoldDelay = 2.0;
-static const IOHIDFloat defaultMajorRadius = 5;
-static const IOHIDFloat defaultPathPressure = 0;
+static const IOHIDFloat defaultMajorRadius = 0.01;
 static const long nanosecondsPerSecond = 1e9;
 
 static int fingerIdentifiers[] = {
@@ -62,6 +61,7 @@ typedef struct {
     int identifier;
     CGPoint point;
     IOHIDFloat pathMajorRadius;
+    IOHIDFloat pathMajorRadiusTolerance;
     IOHIDFloat pathPressure;
     UInt8 pathProximity;
     BOOL isStylus;
@@ -441,6 +441,9 @@ static InterpolationType interpolationFromString(NSString *string) {
                                 [touchInfo[HIDEventMinorRadiusKey] doubleValue]); // minor radius
         IOHIDEventSetFloatValue(subEvent, kIOHIDEventFieldDigitizerMajorRadius,
                                 [touchInfo[HIDEventMajorRadiusKey] doubleValue]); // major radius
+        if (touchInfo[HIDEventMajorRadiusToleranceKey])
+            IOHIDEventSetFloatValue(subEvent, kIOHIDEventFieldDigitizerQualityRadiiAccuracy,
+                                    [touchInfo[HIDEventMajorRadiusToleranceKey] doubleValue]);
 
         IOHIDEventAppendEvent(eventRef, subEvent, 0);
         CFRelease(subEvent);
@@ -462,7 +465,10 @@ static InterpolationType interpolationFromString(NSString *string) {
     } else if (eventType == HandEventChordChanged) {
         eventMask |= kIOHIDDigitizerEventPosition;
         eventMask |= kIOHIDDigitizerEventAttribute;
-    } else if (eventType == HandEventTouched || eventType == HandEventCanceled || eventType == HandEventLifted)
+    } else if(eventType == HandEventTouched || eventType == HandEventLifted)  {
+        eventMask |= kIOHIDDigitizerEventIdentity;
+        eventMask |= kIOHIDDigitizerEventAttribute;
+    } else if (eventType == HandEventCanceled)
         eventMask |= kIOHIDDigitizerEventIdentity;
 
     uint64_t machTime = mach_absolute_time();
@@ -475,14 +481,19 @@ static InterpolationType interpolationFromString(NSString *string) {
 
     for (NSUInteger i = 0; i < _activePointCount; ++i) {
         SyntheticEventDigitizerInfo *pointInfo = &_activePoints[i];
-        if (eventType == HandEventTouched) {
+        pointInfo->pathMajorRadiusTolerance = 0.01;  // must set a default tolerance for major radius
+        if (eventType == HandEventTouched || eventType == HandEventLifted) {
             if (!pointInfo->pathMajorRadius)
                 pointInfo->pathMajorRadius = defaultMajorRadius;
-            if (!pointInfo->pathPressure)
-                pointInfo->pathPressure = defaultPathPressure;
+            if (eventType == HandEventTouched)
+                pointInfo->pathPressure = arc4random_uniform(193) + 10;
             if (!pointInfo->pathProximity)
                 pointInfo->pathProximity = kGSEventPathInfoInTouch | kGSEventPathInfoInRange;
-        } else if (eventType == HandEventLifted || eventType == HandEventCanceled || eventType == StylusEventLifted) {
+            if (eventType == HandEventLifted) {
+                pointInfo->pathProximity = 0;
+                pointInfo->pathMajorRadius = 0;
+            }
+        } else if (eventType == HandEventCanceled || eventType == StylusEventLifted) {
             pointInfo->pathMajorRadius = 0;
             pointInfo->pathPressure = 0;
             pointInfo->pathProximity = 0;
@@ -531,6 +542,10 @@ static InterpolationType interpolationFromString(NSString *string) {
                                 pointInfo->pathMajorRadius); // minor radius
         IOHIDEventSetFloatValue(subEvent, kIOHIDEventFieldDigitizerMajorRadius,
                                 pointInfo->pathMajorRadius); // major radius
+        IOHIDEventSetFloatValue(subEvent, kIOHIDEventFieldDigitizerQualityRadiiAccuracy,
+                                pointInfo->pathMajorRadiusTolerance);
+        if (eventType == HandEventLifted || eventType == HandEventCanceled || eventType == StylusEventLifted)
+            pointInfo->pathMajorRadiusTolerance = 0;
 
         IOHIDEventAppendEvent(eventRef, subEvent, 0);
         CFRelease(subEvent);
@@ -555,7 +570,7 @@ static void _sendHIDEvent(IOHIDEventRef eventRef, dispatch_queue_t queue) {
             // 0x000000010000052E: iOS 14.x works
             // 0x8000000817319371: iOS 9+
             // 0x8000000817319372: iOS 14.8 to 26 works
-            IOHIDEventSetSenderID(strongEvent, 0x8000000817319371);
+            IOHIDEventSetSenderID(strongEvent, 0x8000000817319372);
             IOHIDEventSystemClientDispatchEvent(_ioSystemClient, strongEvent);
 
             CFRelease(strongEvent);
@@ -601,6 +616,7 @@ static void _sendHIDEvent(IOHIDEventRef eventRef, dispatch_queue_t queue) {
     for (NSUInteger index = 0; index < touchCount; ++index) {
         _activePoints[index].point = locations[index];
         _activePoints[index].isStylus = NO;
+        _activePoints[index].pathMajorRadiusTolerance = 0;
     }
 
     IOHIDEventRef eventRef = [self _createIOHIDEventType:HandEventTouched];
@@ -633,6 +649,19 @@ static void _sendHIDEvent(IOHIDEventRef eventRef, dispatch_queue_t queue) {
 
 - (void)touchDown:(CGPoint)location {
     [self touchDownAtPoints:&location touchCount:1];
+    [self sendMarkerHIDEvent];
+}
+
+- (void)touchDown:(CGPoint)location majorRadius:(CGFloat)majorRadius majorRadiusTolerance:(CGFloat)majorRadiusTolerance {
+    _activePointCount = 1;
+    _activePoints[0].point = location;
+    _activePoints[0].isStylus = NO;
+    _activePoints[0].pathMajorRadius = majorRadius;
+    _activePoints[0].pathMajorRadiusTolerance = majorRadiusTolerance;
+
+    IOHIDEventRef eventRef = [self _createIOHIDEventType:HandEventTouched];
+    _sendHIDEvent(eventRef, _hidEventQueue);
+    CFRelease(eventRef);
     [self sendMarkerHIDEvent];
 }
 
@@ -756,6 +785,7 @@ static void _sendHIDEvent(IOHIDEventRef eventRef, dispatch_queue_t queue) {
     _activePointCount = 1;
     _activePoints[0].point = location;
     _activePoints[0].isStylus = YES;
+    _activePoints[0].pathMajorRadiusTolerance = 0;
 
     // At the time of writing, the IOKit documentation isn't always correct. For
     // example it says that pressure is a value [0,1], but in practice it is

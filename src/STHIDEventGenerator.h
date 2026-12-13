@@ -45,6 +45,8 @@ static NSString *const HIDEventTwistKey = @"twist";
 static NSString *const HIDEventMaskKey = @"mask";
 static NSString *const HIDEventMajorRadiusKey = @"majorRadius";
 static NSString *const HIDEventMinorRadiusKey = @"minorRadius";
+// Optional per-touch radius tolerance, in points.
+static NSString *const HIDEventMajorRadiusToleranceKey = @"majorRadiusTolerance";
 static NSString *const HIDEventFingerKey = @"finger";
 
 // Values for HIDEventInputType.
@@ -113,6 +115,7 @@ __used NS_INLINE void STAccurateSleep(NSTimeInterval seconds) {
 /* MARK: --- Touches --- */
 
 - (void)touchDown:(CGPoint)location;
+- (void)touchDown:(CGPoint)location majorRadius:(CGFloat)majorRadius majorRadiusTolerance:(CGFloat)majorRadiusTolerance;
 - (void)liftUp:(CGPoint)location;
 - (void)touchDown:(CGPoint)location touchCount:(NSUInteger)count;
 - (void)liftUp:(CGPoint)location touchCount:(NSUInteger)count;
